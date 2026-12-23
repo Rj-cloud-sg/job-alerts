@@ -1,0 +1,26 @@
+name: Job alerts
+on:
+  schedule:
+    - cron: "17 * * * *"   # every hour at :17
+  workflow_dispatch:        # adds a "Run workflow" button
+permissions:
+  contents: write           # lets the job save seen.json
+concurrency: job-alerts
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python job_alerts.py
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      - name: Remember what was sent
+        if: always()
+        run: |
+          git config user.name "job-alerts"
+          git config user.email "job-alerts@users.noreply.github.com"
+          git add seen.json 2>/dev/null || exit 0
+          git diff --cached --quiet || (git commit -m "Update seen jobs" && git push)

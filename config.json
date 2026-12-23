@@ -1,0 +1,26 @@
+{
+  "feeds": [
+    "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json",
+    "https://raw.githubusercontent.com/vanshb03/New-Grad-2027/dev/.github/scripts/listings.json"
+  ],
+  "max_age_days": 7,
+  "min_score": 4,
+  "max_alerts_per_run": 15,
+  "location_tiers": {
+    "Detroit area": {"points": 4, "terms": ["Detroit", "Dearborn", "Troy, MI", "Southfield", "Warren, MI", "Auburn Hills", "Farmington Hills", "Pontiac", "Livonia", "Novi", "Rochester Hills", "Ann Arbor"]},
+    "Michigan": {"points": 3, "terms": [", MI", "Michigan"]},
+    "Ohio / Illinois": {"points": 2, "terms": [", OH", ", IL", "Ohio", "Illinois", "Chicago"]},
+    "South": {"points": 1, "terms": [", TX", ", GA", ", NC", ", SC", ", TN", ", FL", ", AL", ", VA", ", KY", ", LA", ", AR", ", MS", "Austin", "Dallas", "Atlanta", "Houston"]},
+    "Remote US": {"points": 1, "terms": ["Remote in USA", "Remote, US"]}
+  },
+  "title_points": {
+    "software engineer|software dev|software developer|backend|back.end|full.?stack|python|\\bapi\\b": 4,
+    "application|developer|programmer|devops|cloud|platform|site reliability|data engineer|automation|integration": 3,
+    "technology (rotation|development|leadership)|technology.*program|solutions engineer|implementation|qa engineer|sdet|quality engineer|support engineer|business intelligence|systems engineer": 2,
+    "\\bsql\\b|systems analyst|data analyst|business analyst|technical analyst|\\bit\\b": 1
+  },
+  "bonus_points": {
+    "new grad|graduate|entry.level|early.career|associate|junior|engineer (i|1)$|developer (i|1)$|rotation": 1
+  },
+  "exclude_title": "senior|\\bsr\\b|staff|principal|\\blead\\b|manager|director|^(?!.*\\b(i|1)\\b).*\\b(ii|iii|iv|2|3|4)\\b|master'?s|ph\\.?d|postdoc|\\bintern(ship)?\\b|embedded|firmware|fpga|asic|verification|\\brf\\b|technician|mechanical|electrical|chemical|civil|manufacturing|\\bc\\+\\+"
+}

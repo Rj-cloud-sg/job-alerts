@@ -1,38 +1,59 @@
 # Job Alerts
 
-Checks public new-grad job feeds every hour, scores each posting for my
-locations and skills, and sends new matches to Discord.
+Every hour, this finds early-career software jobs, reads their descriptions,
+scores them against my resume, and sends new matches to Discord. Michigan comes
+first, but strong jobs elsewhere still come through.
 
-## Setup
+## Files
 
-1. **Make a Discord webhook.** In a server you own: Server Settings >
-   Integrations > Webhooks > New Webhook > Copy Webhook URL. Install Discord on
-   your phone and set that channel to notify on all messages.
-2. **Create a public GitHub repo** and push this folder, including `.github`.
-3. **Save the webhook as a secret.** Repo Settings > Secrets and variables >
-   Actions > New repository secret. Name it `DISCORD_WEBHOOK_URL`.
-   Never put the URL in a file: anyone who has it can post to your channel.
-4. **Test it.** Actions tab > Job alerts > Run workflow.
+| File | What it does |
+|---|---|
+| `config.json` | Everything to tune: employers, areas, skills, limits |
+| `sources.py` | Gets jobs from public lists and employers' career sites |
+| `places.py` | Works out which area a job is in |
+| `scoring.py` | Scores a job out of 100 and explains why |
+| `job_alerts.py` | Removes duplicates, writes messages, sends them |
+| `seen.json` | What was already sent (managed by the script) |
 
-The first few runs send a backlog, up to 15 jobs each. After that you only get
-new ones.
+## Commands
 
-## Run it locally
-
-    python job_alerts.py --dry-run
+    python job_alerts.py --check-sources   # is every site working?
+    python job_alerts.py --dry-run         # what would be sent
     pip install pytest && pytest
+
+## The score
+
+Title 20, duties 10, experience 20, skills 25, location 25. Required skills count
+four times as much as preferred ones. With no description to read, the score is out
+of 65 and marked preliminary: only the title and location were judged.
+
+It is a sorting aid, not a verdict. It reads text with rules, so check the posting.
+
+## Is the job real?
+
+Before sending, the script asks the employer's own system whether the job is open,
+and drops it if not. Links to job boards such as Indeed are never sent. When a site
+can't be checked, the alert says "Not confirmed open". No real employer asks for
+money, gift cards or bank details to apply.
+
+## Finding employers
+
+`employers` in `config.json` lists sites it always checks. It also finds more by
+itself: any company that has listed a Michigan job in the public lists and uses
+Greenhouse, Lever, Ashby or SmartRecruiters.
 
 ## Tuning (`config.json`)
 
-- Too many alerts: raise `min_score`. Too few: lower it.
-- `location_tiers`: points per area. Detroit is highest.
-- `title_points`: which job titles count, and how much.
-- `exclude_title`: titles that are always skipped.
+- Fewer or more alerts from an area: raise or lower its `min_percent`.
+- Add an employer: copy a line in `employers` and change the name and link.
+- New skill on the resume: add it to `my_skills`, spelled as in `scoring.py`.
 
 ## Limits
 
-- It only sees jobs in the two feeds, which are thin for Michigan. Keep
-  LinkedIn, Indeed and Handshake alerts on for Detroit.
-- GitHub can start scheduled runs late, and it pauses schedules in public repos
-  after 60 days without repo activity.
-- A listing can close before the feed notices.
+- Most Workday career sites (GM, Rocket, Auto-Owners, Ally, Stryker, Meijer and
+  others) refuse scripts, so their jobs only appear if the public lists have them.
+  Use the email alerts on their own career sites. Same for Stellantis, UWM, Amway,
+  State of Michigan, Michigan Medicine, Accident Fund, Siemens and Tyler.
+- If a site says "too many requests", the script stops asking it for that run.
+- If a career site changes, that source fails and the rest keep working.
+- GitHub can start hourly runs late.

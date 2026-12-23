@@ -3,24 +3,33 @@
     "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json",
     "https://raw.githubusercontent.com/vanshb03/New-Grad-2027/dev/.github/scripts/listings.json"
   ],
-  "max_age_days": 7,
-  "min_score": 4,
+  "tables": [
+    "https://raw.githubusercontent.com/speedyapply/2027-SWE-College-Jobs/main/NEW_GRAD_USA.md"
+  ],
+  "max_discovered_employers": 100,
+  "employers": [
+    {"name": "Magna", "type": "workday", "url": "https://wd3.myworkdaysite.com/recruiting/magna/Magna"},
+    {"name": "Huntington Bank", "type": "workday", "url": "https://huntington.wd12.myworkdayjobs.com/HNBcareers"},
+    {"name": "Ford", "type": "oracle", "url": "https://efds.fa.em5.oraclecloud.com", "site": "CX_1"},
+    {"name": "Blue Cross Blue Shield of Michigan", "type": "oracle", "url": "https://ejko.fa.us2.oraclecloud.com", "site": "CX_3"},
+    {"name": "Bosch", "type": "smartrecruiters", "board": "BoschGroup"},
+    {"name": "Domino's", "type": "smartrecruiters", "board": "Dominos"},
+    {"name": "May Mobility", "type": "greenhouse", "board": "maymobility"},
+    {"name": "Torc Robotics", "type": "greenhouse", "board": "torcrobotics"},
+    {"name": "Latitude AI", "type": "greenhouse", "board": "latitude"}
+  ],
   "max_alerts_per_run": 15,
-  "location_tiers": {
-    "Detroit area": {"points": 4, "terms": ["Detroit", "Dearborn", "Troy, MI", "Southfield", "Warren, MI", "Auburn Hills", "Farmington Hills", "Pontiac", "Livonia", "Novi", "Rochester Hills", "Ann Arbor"]},
-    "Michigan": {"points": 3, "terms": [", MI", "Michigan"]},
-    "Ohio / Illinois": {"points": 2, "terms": [", OH", ", IL", "Ohio", "Illinois", "Chicago"]},
-    "South": {"points": 1, "terms": [", TX", ", GA", ", NC", ", SC", ", TN", ", FL", ", AL", ", VA", ", KY", ", LA", ", AR", ", MS", "Austin", "Dallas", "Atlanta", "Houston"]},
-    "Remote US": {"points": 1, "terms": ["Remote in USA", "Remote, US"]}
+  "max_details_per_run": 80,
+  "tiers": {
+    "Detroit area":           {"points": 25, "min_percent": 60, "max_age_days": 90},
+    "Michigan":               {"points": 21, "min_percent": 60, "max_age_days": 90},
+    "Midwest neighbor":       {"points": 14, "min_percent": 60, "max_age_days": 14},
+    "South":                  {"points": 9,  "min_percent": 65, "max_age_days": 7},
+    "Nationwide":             {"points": 5,  "min_percent": 72, "max_age_days": 7}
   },
-  "title_points": {
-    "software engineer|software dev|software developer|backend|back.end|full.?stack|python|\\bapi\\b": 4,
-    "application|developer|programmer|devops|cloud|platform|site reliability|data engineer|automation|integration": 3,
-    "technology (rotation|development|leadership)|technology.*program|solutions engineer|implementation|qa engineer|sdet|quality engineer|support engineer|business intelligence|systems engineer": 2,
-    "\\bsql\\b|systems analyst|data analyst|business analyst|technical analyst|\\bit\\b": 1
-  },
-  "bonus_points": {
-    "new grad|graduate|entry.level|early.career|associate|junior|engineer (i|1)$|developer (i|1)$|rotation": 1
-  },
-  "exclude_title": "senior|\\bsr\\b|staff|principal|\\blead\\b|manager|director|^(?!.*\\b(i|1)\\b).*\\b(ii|iii|iv|2|3|4)\\b|master'?s|ph\\.?d|postdoc|\\bintern(ship)?\\b|embedded|firmware|fpga|asic|verification|\\brf\\b|technician|mechanical|electrical|chemical|civil|manufacturing|\\bc\\+\\+"
+  "graduation_year": 2027,
+  "my_skills": ["Python", "SQL", "JavaScript", "Java", "HTML/CSS", "REST APIs", "FastAPI", "SQLAlchemy",
+                "Auth (JWT/OAuth)", "React", "Automated testing", "Git", "Docker", "Linux",
+                "Workflow automation", "Data structures", "OOP", "Machine learning basics"],
+  "exclude_title": "jr\\.? developer program|senior|\\bsr\\b|staff|principal|\\blead\\b|manager|director|architect|supervisor|\\bfellow\\b|\\bexpert\\b|^(?!.*\\b(i|1)\\b).*\\b(ii|iii|iv|v|2|3|4|5)\\b|master'?s|ph\\.?d|postdoc|\\bintern(ship)?s?\\b|co-?op|embedded|firmware|fpga|asic|verification|\\brf\\b|technician|mechanical|electrical|chemical|civil|manufacturing|\\bc\\+\\+"
 }

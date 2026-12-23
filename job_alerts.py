@@ -1,10 +1,11 @@
-"""Hourly new-grad job alerts, scored for my locations and skills.
+"""Hourly early-career software job alerts, sent to a Discord webhook.
 
-Reads public JSON job feeds, scores each posting, and sends new matches to a
-Discord webhook. Standard library only.
+    python job_alerts.py --dry-run        show what would be sent; send and save nothing
+    python job_alerts.py --check-sources  show whether each employer site is working
+    python job_alerts.py                  send new matches and remember them
 
-    python job_alerts.py --dry-run    print matches, send and save nothing
-    python job_alerts.py              send new matches and remember them
+sources.py gets the jobs, places.py handles locations, scoring.py scores them.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -15,8 +16,13 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
+import places
+import scoring
+import sources
 
 HERE = Path(__file__).parent
 SEEN_FILE = HERE / "seen.json"
@@ -27,72 +33,219 @@ def load_json(path: Path, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
-def fetch(url: str) -> list[dict]:
-    request = urllib.request.Request(url, headers={"User-Agent": "job-alerts"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+# --- duplicates ----------------------------------------------------------------
+
+COMPANY_ALIASES = {"gm": "general motors", "dow chemical": "dow", "ford motor": "ford", "rocket mortgage": "rocket",
+                   "blue cross blue shield of mi": "blue cross blue shield of michigan", "bosch home comfort": "bosch",
+                   "little caesars enterprises": "little caesars", "huntington national bank": "huntington"}
 
 
-def job_key(job: dict) -> str:
-    """Same company + title + first location = same job, even across feeds."""
+def norm_company(name: str) -> str:
+    text = re.sub(r"[^a-z0-9& ]+", " ", name.lower().replace("'", ""))
+    text = re.sub(r"\b(inc|llc|ltd|corp|corporation|company|companies|co|group|plc|the|insurance|financial|bank)\b", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return COMPANY_ALIASES.get(text, text)
+
+
+def norm_title(title: str) -> str:
+    text = re.sub(r"^new grad( \d{4})?:\s*", "", title.lower())
+    text = text.replace("software development engineer", "software engineer")
+    text = re.sub(r"\b(new (college )?grad(uate)?|graduate|early career|entry.level|20\d\d)\b", " ", text)
+    text = re.sub(r"\biii\b", "3", re.sub(r"\bii\b", "2", re.sub(r"\bi\b", "1", text)))
+    return re.sub(r"[^a-z0-9+#]+", " ", text).strip()
+
+
+def posting_id(url: str) -> str | None:
+    """The employer's own job number, which is the same however the link is written."""
+    host = re.sub(r"^www\.", "", urllib.parse.urlsplit(url).netloc.lower())
+    path = urllib.parse.urlsplit(url).path
+    if "vansh.nyc" in host:
+        return None
+    if "myworkday" in host:
+        match = re.search(r"_([A-Za-z]*[-_]?\d[\w]*?)(?:-\d{1,2})?(?:/apply.*)?/?$", path)
+        return f"{host}:{match.group(1).lower()}" if match else f"{host}{path.lower()}"
+    if match := re.search(r"(?:/|-)([0-9a-f]{8}-[0-9a-f-]{27}|\d{4,})(?:[/?-]|$)", path):
+        return f"{host.replace('job-boards.', 'boards.')}:{match.group(1)}"
+    return f"{host}{path.rstrip('/').lower()}"
+
+
+def content_keys(job: dict) -> list[str]:
+    """Company + title + place, one per location, to match listings that have no job number."""
+    spots = set()
+    for place in job["locations"][:12]:
+        city, state = places.parse(place)
+        spots.add(f"{city} {state}".lower() if state else ("remote" if places.is_us_remote(place) else city.lower()))
+    base = f"{norm_company(job['company'])}|{norm_title(job['title'])}|"
+    return sorted(base + spot for spot in spots or {""})
+
+
+def old_key(job: dict) -> str:
+    """How the first version of this script remembered jobs; keeps old alerts from repeating."""
     title = re.sub(r"^new grad( \d{4})?:\s*", "", job["title"], flags=re.I)
-    place = (job.get("locations") or [""])[0]
+    place = (job["locations"] or [""])[0]
     place = "Remote" if place.startswith("Remote") else place
-    return re.sub(r"\W+", "-", f"{job['company_name']} {title} {place}".lower()).strip("-")
+    return re.sub(r"\W+", "-", f"{job['company']} {title} {place}".lower()).strip("-")
 
 
-def best_location(job: dict, tiers: dict) -> tuple[int, str]:
-    text = " | ".join(job.get("locations") or [])
-    hits = [
-        (tier["points"], name)
-        for name, tier in tiers.items()
-        if any(re.search(re.escape(term) + r"\b", text) for term in tier["terms"])
-    ]
-    return max(hits, default=(0, ""))
+def already_seen(job: dict, seen: dict) -> bool:
+    number = posting_id(job["url"])
+    keys = content_keys(job)
+    if any(key in seen for key in job.get("old_keys") or [old_key(job)]) or (number and f"id:{number}" in seen):
+        return True
+    # "nonum:" was sent without a job number, so this could be the same job. "job:" is any sent job.
+    return any((f"nonum:{key}" if number else f"job:{key}") in seen for key in keys)
 
 
-def score(job: dict, config: dict, now: float) -> tuple[int, str]:
-    """Return (score, location label). A score of 0 means 'not a match'."""
-    title = job["title"]
-    if not job.get("active") or not job.get("is_visible", True):
-        return 0, ""
-    if now - job["date_posted"] > config["max_age_days"] * DAY:
-        return 0, ""
-    degrees = job.get("degrees") or []
-    if degrees and "Bachelor's" not in degrees:
-        return 0, ""
-    if re.search(config["exclude_title"], title, re.I):
-        return 0, ""
+def remember(job: dict, seen: dict, now: float) -> None:
+    number = posting_id(job["url"])
+    if number:
+        seen[f"id:{number}"] = int(now)
+    for key in content_keys(job):
+        seen[f"job:{key}"] = int(now)
+        if not number:
+            seen[f"nonum:{key}"] = int(now)
 
-    place_points, label = best_location(job, config["location_tiers"])
-    title_points = max(
-        (pts for rx, pts in config["title_points"].items() if re.search(rx, title, re.I)),
-        default=0,
-    )
-    if not place_points or not title_points:
-        return 0, ""
-    bonus = sum(pts for rx, pts in config["bonus_points"].items() if re.search(rx, title, re.I))
-    return place_points + title_points + bonus, label
+
+def unique(jobs: list[dict]) -> list[dict]:
+    """Merge copies from different sources; keep separate openings that share a title.
+
+    The best copy wins: employer sites first, then links that show a job number.
+    """
+    jobs = sorted(jobs, key=lambda job: (job["source"] != "employer site", posting_id(job["url"]) is None))
+    kept, by_number, by_key = [], {}, {}
+    for job in jobs:
+        job.setdefault("old_keys", [old_key(job)])
+        number, mine = posting_id(job["url"]), content_keys(job)
+        twin = by_number.get(number) if number else next((by_key[key] for key in mine if key in by_key), None)
+        if twin:
+            twin["old_keys"] += job["old_keys"]  # the copy may be one the old version already sent
+            continue
+        if number:
+            by_number[number] = job
+        for key in mine:
+            by_key.setdefault(key, job)
+        kept.append(job)
+    return kept
+
+
+# --- finding matches -------------------------------------------------------------
+
+def collect(config: dict) -> tuple[list[dict], dict]:
+    """Read every source. One broken source never stops the others."""
+    jobs, report = [], {}
+    readers = [(url.split("/")[3] + " feed", sources.from_feed, url) for url in config["feeds"]]
+    readers += [(url.split("/")[3] + " list", sources.from_table, url) for url in config["tables"]]
+
+    history = []
+    for reader, urls in ((sources.feed_history, config["feeds"]), (sources.from_table, config["tables"])):
+        for url in urls:
+            try:
+                rows = reader(url)
+                history += [row if isinstance(row, tuple) else (row["company"], row["url"], row["locations"], row["posted"]) for row in rows]
+            except Exception:
+                pass  # the same problem is reported below
+    employers = config["employers"] + sources.discover(history, config["employers"], config["max_discovered_employers"])
+    readers += [(f"{item['name']} ({item['type']} {(item.get('board') or item['url']).split('/')[-1]})",
+                 sources.LISTERS[item["type"]], item) for item in employers]
+    for name, reader, where in readers:
+        try:
+            found = reader(where)
+            report[name] = found
+            jobs += found
+        except Exception as error:  # a site changed or is down; report it and carry on
+            report[name] = f"FAILED: {type(error).__name__}: {error}"
+            print(f"{name} {report[name]}", file=sys.stderr)
+        time.sleep(0.2)
+    return jobs, report
+
+
+def fresh(job: dict, tier: str, config: dict, now: float) -> bool:
+    return job["posted"] is None or now - job["posted"] <= config["tiers"][tier]["max_age_days"] * DAY
 
 
 def find_matches(jobs: list[dict], config: dict, seen: dict, now: float) -> list[dict]:
-    matches = {}
-    for job in jobs:
-        points, label = score(job, config, now)
-        key = job_key(job)
-        if points >= config["min_score"] and key not in seen and key not in matches:
-            matches[key] = {**job, "key": key, "score": points, "label": label}
-    return sorted(matches.values(), key=lambda j: (-j["score"], -j["date_posted"]))
+    first_look = []
+    for job in unique(jobs):
+        result = scoring.evaluate(job, config)
+        if not result or not fresh(job, result["tier"], config, now) or already_seen(job, seen):
+            continue
+        if job["source"] == "employer site" and result["tier"] in ("South", "Nationwide") \
+                and not re.search(scoring.ENTRY, job["title"], re.I):
+            continue  # big employers post everywhere; far away, keep only clearly entry-level titles
+        if f"checked:{posting_id(job['url'])}" in seen:
+            continue
+        first_look.append((scoring.percent(result), job))
 
+    # Read full descriptions for the most promising jobs, best first.
+    first_look.sort(key=lambda pair: -pair[0])
+    matches = []
+    for _, job in first_look[: config["max_details_per_run"]]:
+        job["url"] = sources.follow_short_link(job["url"])
+        if already_seen(job, seen) or sources.is_third_party(job["url"]):
+            continue
+        try:
+            if sources.add_details(job):
+                job["confirmed"] = True  # the employer's own system says it's open
+                time.sleep(0.2)
+            else:
+                job["closed"] = sources.page_says_closed(job["url"])
+        except urllib.error.HTTPError as error:
+            job["closed"] = error.code in (404, 410)  # gone from the employer's site
+        except sources.AskedToStop:
+            pass  # still worth sending, marked preliminary and not confirmed
+        except Exception as error:
+            print(f"No details for {job['company']}: {job['title']} ({type(error).__name__})", file=sys.stderr)
+        result = scoring.evaluate(job, config)
+        if result and fresh(job, result["tier"], config, now) and scoring.good_enough(result, config):
+            matches.append(result)
+        elif job.get("description") or job.get("closed"):
+            seen[f"checked:{posting_id(job['url'])}"] = int(now)  # don't re-read it every hour
+    # A checked score beats an equal preliminary one, which only judged title and location.
+    matches = sorted(unique(matches), key=lambda job: (
+        -(scoring.percent(job) - (15 if job["preliminary"] else 0)), -(job["posted"] or 0)))
+    return group_similar(matches)
+
+
+def group_similar(matches: list[dict]) -> list[dict]:
+    """Separate openings with the same company, title and place share one message."""
+    groups = {}
+    for job in matches:
+        title = norm_title(re.sub(r"\(.*?\)", "", job["title"]))
+        key = (norm_company(job["company"]), title, places.parse(job["locations"][0]))
+        if key in groups:
+            groups[key]["also"].append(job)
+        else:
+            groups[key] = {**job, "also": []}
+    return list(groups.values())
+
+
+# --- messages ----------------------------------------------------------------------
 
 def format_job(job: dict) -> str:
-    places = ", ".join(job["locations"][:3])
-    posted = time.strftime("%b %d", time.gmtime(job["date_posted"]))
-    return (
-        f"**{job['company_name']}: {job['title']}**\n"
-        f"{places} | {job['label']} | score {job['score']} | posted {posted}\n"
-        f"<{job['url']}>"
-    )
+    """Only shows what the posting says. Lines with nothing known are left out."""
+    def show(place):
+        city, state = places.parse(place)
+        return f"{city}, {state}" if city and state else (state and places.STATES[state]) or place
+    where = list(dict.fromkeys(show(place) for place in job["locations"]))
+    more = f" +{len(where) - 3} more" if len(where) > 3 else ""
+    when = f" | posted {time.strftime('%b %d', time.gmtime(job['posted']))}" if job["posted"] else ""
+    score = f"**{job['score']}/{job['max_score']}**"
+    if job["preliminary"]:
+        score += " (preliminary: title and location only, qualifications not checked)"
+    lines = [f"**{job['company']}: {job['title']}**", f"{'; '.join(where[:3])}{more} ({job['tier']}){when}", f"Match {score}"]
+    facts = [f"Experience: {job['required_years']}"] if job["required_years"] else []
+    facts += [f"Pay: {job['salary']}"] if job.get("salary") else []
+    if facts:
+        lines.append(" | ".join(facts))
+    if job["matches"]:
+        lines.append("Matches: " + ", ".join(job["matches"]))
+    if job["gaps"]:
+        lines.append("Gaps: " + "; ".join(job["gaps"][:3]))
+    lines.append("Confirmed open on the employer's site" if job.get("confirmed") else "Not confirmed open: check before applying")
+    lines.append(f"<{job['url']}>")
+    if also := job.get("also"):
+        lines.append(f"{len(also)} more opening(s) with this title: " + " ".join(f"<{other['url']}>" for other in also[:3]))
+    return "\n".join(lines)
 
 
 def send(webhook: str, text: str) -> None:
@@ -112,27 +265,35 @@ def send(webhook: str, text: str) -> None:
     raise RuntimeError("Discord kept rate-limiting the message")
 
 
+def check_sources(report: dict) -> None:
+    for name, found in report.items():
+        if isinstance(found, str):
+            print(f"  {name}: {found}")
+        else:
+            michigan = sum(places.best(job["locations"])[0] in ("Detroit area", "Michigan") for job in found)
+            print(f"  {name}: {len(found)} jobs, {michigan} in Michigan")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--check-sources", action="store_true")
     args = parser.parse_args()
 
     config = json.loads((HERE / "config.json").read_text())
     seen = load_json(SEEN_FILE, {})
     now = time.time()
 
-    jobs, failures = [], 0
-    for url in config["feeds"]:
-        try:
-            jobs += fetch(url)
-        except (OSError, ValueError) as error:
-            failures += 1
-            print(f"Feed failed: {url} ({error})", file=sys.stderr)
-    if failures == len(config["feeds"]):
-        return 1  # makes the GitHub run fail, so GitHub can notify you
+    jobs, report = collect(config)
+    if args.check_sources:
+        check_sources(report)
+        return 0
+    if not jobs:
+        return 1  # everything failed; a red X on GitHub tells you
 
     matches = find_matches(jobs, config, seen, now)
-    print(f"{len(jobs)} listings read, {len(matches)} new matches")
+    failed = sum(isinstance(found, str) for found in report.values())
+    print(f"{len(jobs)} listings read, {len(matches)} new matches, {failed} sources failed")
     if args.dry_run:
         print("\n\n".join(format_job(job) for job in matches))
         return 0
@@ -146,10 +307,12 @@ def main() -> int:
     try:
         for job in matches[: config["max_alerts_per_run"]]:
             send(webhook, format_job(job))
-            seen[job["key"]] = int(now)
+            for sent in (job, *job.get("also", [])):
+                remember(sent, seen, now)
             time.sleep(0.5)
     finally:
-        keep = {key: sent for key, sent in seen.items() if now - sent < 90 * DAY}
+        limits = {"checked": 21}  # look again after 3 weeks in case a posting was edited
+        keep = {key: sent for key, sent in seen.items() if now - sent < limits.get(key.split(":")[0], 120) * DAY}
         SEEN_FILE.write_text(json.dumps(keep, indent=0, sort_keys=True))
     return 0
 

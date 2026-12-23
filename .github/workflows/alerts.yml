@@ -1,7 +1,7 @@
 name: Job alerts
 on:
   schedule:
-    - cron: "17 * * * *"   # every hour at :17
+    - cron: "43 * * * *"   # every hour at :43
   workflow_dispatch:        # adds a "Run workflow" button
 permissions:
   contents: write           # lets the job save seen.json

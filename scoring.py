@@ -17,15 +17,15 @@ import places
 
 TITLES = [  # first match wins
     (20, r"software (engineer|developer|development)|\b(backend|back.end|full.?stack|web|python|java|application|api)s?\b.*(engineer|developer|programmer)|\bsoftware\b.*(engineer|developer)|\bdeveloper\b|\bprogrammer\b|\bSDE\b"),
-    (16, r"\b(ai|machine learning|ml|data|automation|integration|platform|cloud|devops|site reliability|sre)\b.*engineer|front.?end"),
-    (15, r"(technology|software|\bIT\b).*(rotation|development program|leadership program|graduate program)|rotation.*(technology|software|\bIT\b)"),
-    (13, r"solutions engineer|implementation (engineer|specialist)|\bqa\b|sdet|software (test|quality)|business intelligence|systems? engineer|technology (analyst|associate)|application (support|analyst)"),
-    (8, r"(systems|data|business|technical|\bIT\b) analyst|support engineer|information (systems|technology)"),
+    (16, r"\b(ai|genai|machine learning|ml|data(base)?|analytics|automation|integration|platform|cloud|devops|infrastructure|site reliability|sre)\b.*engineer|front.?end|forward.deployed? engineer"),
+    (15, r"\b(technology|tech|onetech|software|digital|\bIT\b).*(rotation|development program|leadership program|graduate program|\bprogram\b)|rotation.*(technology|software|digital|\bIT\b)"),
+    (13, r"solutions? engineer|sales engineer|implementation (engineer|specialist|consultant)|(technology|technical|solutions|software|\bIT\b) consultant|consultant\W+(technology|engineering)|(linux|windows|devsecops).*engineer|integration specialist|\bqa\b|sdet|software (test|quality)|business intelligence|systems? engineer|technology (analyst|associate)|application (support|analyst)"),
+    (8, r"(systems|data|business|technical|\bIT\b) analyst|(support|security) engineer|(database|systems?|cloud) administrator|(cyber|security|cloud support|automation|solutions|programmer) ?(analyst|associate)|cyber ?security analyst|information (systems|technology)"),
 ]
 NOT_SOFTWARE = r"\b(test|integration|quality|process|product|project|sales|field|network|hardware|wiring|controls?|safety|industrial)\b.*engineer"
 SPECIALTY = (r"quantum|compiler|\bgpu\b|kernel|robotic|autonom|perception|radar|lidar|flight|avionics|guidance|cryptograph|"
              r"\bhpc\b|graphics|simulation|signal processing|\bsap\b|abap|cobol|mainframe|salesforce|servicenow|sharepoint|"
-             r"\bcad\b|calibration|powertrain|autosar|semiconductor|photonic|human data")
+             r"sailpoint|\badas\b|\bcad\b|calibration|powertrain|autosar|semiconductor|photonic|human data")
 ENTRY = r"new.?grad|graduate|entry.level|early.career|\bassociate\b|\bjunior\b|\bjr\b|\b(i|1)\b|rotation|trainee|campus|university"
 
 # name -> pattern. Names that are also in config "my_skills" count as matches.
@@ -145,8 +145,6 @@ def gaps_and_flags(lines: list[tuple[str, str]], description: str, grad_year: in
             if min(years) > grad_year or (max(years) < grad_year and not later):
                 gaps.append(f"Graduation window doesn't fit: {line[:70]}")
                 break
-    if re.search(r"immediate(ly)? (start|available)|start immediately|available immediately", description, re.I):
-        gaps.append("Wants an immediate start")
     if re.search(r"(security )?clearance", required, re.I):
         gaps.append("Mentions a security clearance")
     elif re.search(r"u\.?s\.? citizen(ship)?\b.{0,80}(required|must|proof)|must be a u\.?s\.? citizen", description, re.I | re.S):
@@ -154,10 +152,33 @@ def gaps_and_flags(lines: list[tuple[str, str]], description: str, grad_year: in
     return gaps
 
 
+FACTORY = r"\b(PLCs?|ladder logic|allen.bradley|rockwell automation|HMIs?|fanuc|servo|pneumatics?)\b"
+
+
+def timing(text: str, title: str, grad_year: int) -> str | None:
+    """What the posting says about when they want someone, in its own words. None if it doesn't say."""
+    year = str(grad_year)
+    for sentence in [title, *re.split(r"\n|(?<=[a-z)])[.;] ", text)]:
+        low = sentence.lower()
+        if year not in low or re.search(r"deadline|appl(y|ications?) (by|must|close|accepted|through|until|window)|clos(e|es|ing)|posted|post end|expire", low):
+            continue
+        near = re.search(rf"(graduat\w*|\bgrads?\b|class of|degree|start(ing|s| date)?\b|join|cohort|early career|entry.level|program)[^.]{{0,60}}{year}|"
+                         rf"{year}[^.]{{0,60}}(graduat|\bgrads?\b|start|cohort|early career|entry.level|program)", low)
+        if near:
+            early = re.search(rf"start[^.]{{0,25}}(january|february|march|spring)( of)?,? {year}|(january|february|march|spring)( of)?,? {year} (start|cohort)", low)
+            quote = sentence.strip()
+            if len(quote) > 90:
+                quote = "…" + sentence[max(0, near.start() - 10): near.start() + 80].strip() + "…"
+            return ("Starts before you graduate, ask first: " if early else f"{year}: ") + f'"{quote}"'
+    if re.search(r"start immediately|immediate(ly)? (start|hire)|(start|available) immediately", text, re.I):
+        return "Wants someone now"
+    return None
+
+
 def title_points(title: str) -> tuple[int, str | None]:
     special = re.search(SPECIALTY, title, re.I)
     points = next((pts for pts, rx in TITLES if re.search(rx, title, re.I)), 0)
-    if points and re.search(NOT_SOFTWARE, title, re.I) and not re.search(r"software|automation", title, re.I):
+    if points and re.search(NOT_SOFTWARE, title, re.I) and not re.search(r"software|(test|qa|quality).*automation", title, re.I):
         points = min(points, 6)
     if points and special:
         return min(points, 7), special.group(0)
@@ -174,7 +195,8 @@ def evaluate(job: dict, config: dict) -> dict | None:
     if not tier or not role:
         return None
 
-    out = {**job, "tier": tier, "locations": ordered, "matches": [], "gaps": [], "required_years": None, "preliminary": True}
+    out = {**job, "tier": tier, "locations": ordered, "matches": [], "gaps": [], "required_years": None, "preliminary": True,
+           "timing": timing("", re.sub(r"^new grad( \d{4})?:\s*", "", title, flags=re.I), config["graduation_year"])}
     location = config["tiers"][tier]["points"]
     entry_title = bool(re.search(ENTRY, title, re.I)) or job["source"] == "new-grad feed"
     if special:
@@ -184,6 +206,10 @@ def evaluate(job: dict, config: dict) -> dict | None:
     if not text or len(text) < 200:
         out.update(score=role + (16 if entry_title else 10) + location, max_score=65)
         return out
+
+    if len(set(word.lower() for word in re.findall(FACTORY, text, re.I))) >= 2:
+        return None  # factory machine programming, not software
+    out["timing"] = timing(text, re.sub(r"^new grad( \d{4})?:\s*", "", title, flags=re.I), config["graduation_year"])
 
     lines = list(sections(text))
     mine = set(config["my_skills"])
@@ -227,6 +253,9 @@ def evaluate(job: dict, config: dict) -> dict | None:
     hard = gaps_and_flags(lines, text, config["graduation_year"])
     if any(gap.startswith(("Master's", "Graduation window")) for gap in hard):
         level = min(level, 3)
+        out["timing"] = None
+    elif (out["timing"] or "").startswith(str(config["graduation_year"])):
+        level = max(level, 18)  # they hire people who graduate when I do
     out["gaps"] = hard + out["gaps"]
     out["matches"] = matched[:7]
     out["salary"] = job.get("salary") or salary(text)
@@ -240,3 +269,17 @@ def percent(job: dict) -> float:
 
 def good_enough(job: dict, config: dict) -> bool:
     return percent(job) >= config["tiers"][job["tier"]]["min_percent"]
+
+
+def channel(job: dict, config: dict) -> str:
+    """Which Discord channel a job belongs in. Each job goes to one."""
+    number = re.match(r"\d+", job["required_years"] or "")
+    years = int(number.group(0)) if number else 0
+    blocked = any(gap.startswith(("Master's", "Graduation window", "Specialized")) for gap in job["gaps"])
+    bar = config["apply_now_percent"]["preliminary" if job["preliminary"] else "checked"]
+    when = job["timing"] or ""
+    if percent(job) >= bar and years <= 1 and not blocked and not when.startswith(("Wants", "Starts")):
+        return "apply_now"
+    if when.startswith((str(config["graduation_year"]), "Starts")):
+        return "new_grad"
+    return "worth_a_look"

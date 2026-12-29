@@ -2,6 +2,7 @@
 
     python job_alerts.py --dry-run        show what would be sent; send and save nothing
     python job_alerts.py --check-sources  show whether each employer site is working
+    python job_alerts.py --test-channels  send one test message to each Discord channel
     python job_alerts.py                  send new matches and remember them
 
 sources.py gets the jobs, places.py handles locations, scoring.py scores them.
@@ -183,19 +184,22 @@ def find_matches(jobs: list[dict], config: dict, seen: dict, now: float) -> list
         job["url"] = sources.follow_short_link(job["url"])
         if already_seen(job, seen) or sources.is_third_party(job["url"]):
             continue
+        unread = False
         try:
             if sources.add_details(job):
                 job["confirmed"] = True  # the employer's own system says it's open
                 time.sleep(0.2)
-            else:
-                job["closed"] = sources.page_says_closed(job["url"])
         except urllib.error.HTTPError as error:
             job["closed"] = error.code in (404, 410)  # gone from the employer's site
+            unread = error.code not in (404, 410)
         except sources.AskedToStop:
-            pass  # still worth sending, marked preliminary and not confirmed
+            unread = True
         except Exception as error:
+            unread = True
             print(f"No details for {job['company']}: {job['title']} ({type(error).__name__})", file=sys.stderr)
         result = scoring.evaluate(job, config)
+        if result and unread and scoring.channel(result, config) != "apply_now" and hold(job, seen, config, now):
+            continue
         if result and fresh(job, result["tier"], config, now) and scoring.good_enough(result, config):
             matches.append(result)
         elif job.get("description") or job.get("closed"):
@@ -204,6 +208,16 @@ def find_matches(jobs: list[dict], config: dict, seen: dict, now: float) -> list
     matches = sorted(unique(matches), key=lambda job: (
         -(scoring.percent(job) - (15 if job["preliminary"] else 0)), -(job["posted"] or 0)))
     return group_similar(matches)
+
+
+def hold(job: dict, seen: dict, config: dict, now: float) -> bool:
+    """The site didn't answer. Try again on later runs before sending an unchecked alert."""
+    for attempt in range(1, config["retries_before_sending"] + 1):
+        key = f"held:{attempt}:{posting_id(job['url'])}"
+        if key not in seen:
+            seen[key] = int(now)
+            return True
+    return False
 
 
 def group_similar(matches: list[dict]) -> list[dict]:
@@ -235,6 +249,7 @@ def format_job(job: dict) -> str:
     lines = [f"**{job['company']}: {job['title']}**", f"{'; '.join(where[:3])}{more} ({job['tier']}){when}", f"Match {score}"]
     facts = [f"Experience: {job['required_years']}"] if job["required_years"] else []
     facts += [f"Pay: {job['salary']}"] if job.get("salary") else []
+    facts += [job["timing"]] if job["timing"] else []
     if facts:
         lines.append(" | ".join(facts))
     if job["matches"]:
@@ -265,6 +280,24 @@ def send(webhook: str, text: str) -> None:
     raise RuntimeError("Discord kept rate-limiting the message")
 
 
+CHANNELS = {"apply_now": "DISCORD_WEBHOOK_APPLY_NOW", "new_grad": "DISCORD_WEBHOOK_NEW_GRAD", "worth_a_look": "DISCORD_WEBHOOK_URL"}
+
+
+def webhook_for(name: str) -> str | None:
+    """A channel with no webhook set up uses the original one, so nothing is lost."""
+    return os.environ.get(CHANNELS[name]) or os.environ.get("DISCORD_WEBHOOK_URL")
+
+
+def test_channels() -> int:
+    for name, variable in CHANNELS.items():
+        if os.environ.get(variable):
+            send(os.environ[variable], f"Test: {name.replace('_', '-')} alerts will arrive here.")
+            print(f"{name}: sent")
+        else:
+            print(f"{name}: {variable} is not set")
+    return 0
+
+
 def check_sources(report: dict) -> None:
     for name, found in report.items():
         if isinstance(found, str):
@@ -278,9 +311,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--check-sources", action="store_true")
+    parser.add_argument("--test-channels", action="store_true")
     args = parser.parse_args()
 
+    if args.test_channels:
+        return test_channels()
+
     config = json.loads((HERE / "config.json").read_text())
+    if args.dry_run:
+        config["retries_before_sending"] = 0  # show everything, even jobs that would wait for another try
     seen = load_json(SEEN_FILE, {})
     now = time.time()
 
@@ -294,24 +333,29 @@ def main() -> int:
     matches = find_matches(jobs, config, seen, now)
     failed = sum(isinstance(found, str) for found in report.values())
     print(f"{len(jobs)} listings read, {len(matches)} new matches, {failed} sources failed")
+    print(f"{sum(not job['preliminary'] for job in matches)} of {len(matches)} had their full description read")
     if args.dry_run:
-        print("\n\n".join(format_job(job) for job in matches))
+        for name in CHANNELS:
+            group = [job for job in matches if scoring.channel(job, config) == name]
+            print(f"\n===== {name.replace('_', '-')}: {len(group)} =====\n")
+            print("\n\n".join(format_job(job) for job in group))
         return 0
 
-    webhook = os.environ.get("DISCORD_WEBHOOK_URL")
-    if not webhook:
+    if not os.environ.get("DISCORD_WEBHOOK_URL"):
         print("DISCORD_WEBHOOK_URL is not set", file=sys.stderr)
         return 1
 
     # Anything over the cap stays unseen and goes out on the next run.
     try:
+        order = list(CHANNELS)
+        matches.sort(key=lambda job: order.index(scoring.channel(job, config)))  # keeps best-first inside each
         for job in matches[: config["max_alerts_per_run"]]:
-            send(webhook, format_job(job))
+            send(webhook_for(scoring.channel(job, config)), format_job(job))
             for sent in (job, *job.get("also", [])):
                 remember(sent, seen, now)
             time.sleep(0.5)
     finally:
-        limits = {"checked": 21}  # look again after 3 weeks in case a posting was edited
+        limits = {"checked": 21, "held": 10}  # look again after 3 weeks in case a posting was edited
         keep = {key: sent for key, sent in seen.items() if now - sent < limits.get(key.split(":")[0], 120) * DAY}
         SEEN_FILE.write_text(json.dumps(keep, indent=0, sort_keys=True))
     return 0

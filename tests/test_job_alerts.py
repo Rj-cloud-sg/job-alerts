@@ -258,8 +258,7 @@ def test_remembered_jobs_and_new_openings():
 def run(monkeypatch, tmp_path, jobs, sender):
     monkeypatch.setattr(ja, "SEEN_FILE", tmp_path / "seen.json")
     monkeypatch.setattr(ja, "collect", lambda config: ([dict(item) for item in jobs], {"test": jobs}))
-    monkeypatch.setattr(sources, "add_details", lambda item: False)
-    monkeypatch.setattr(sources, "page_says_closed", lambda url: "gone" in url)
+    monkeypatch.setattr(sources, "add_details", lambda item: item.update(closed="gone" in item["url"]) or False)
     monkeypatch.setattr(ja, "send", sender)
     monkeypatch.setattr(ja.time, "time", lambda: NOW)
     monkeypatch.setattr(ja.time, "sleep", lambda s: None)
@@ -300,8 +299,9 @@ def test_message_says_whether_it_was_confirmed_open():
     ("<h2>This job has expired</h2>", True), ("<p>This position has been filled.</p>", True),
     ("<p>The page you are looking for doesn't exist.</p>", True), ("<h1>Software Engineer</h1><button>Apply now</button>", False)])
 def test_closed_pages(monkeypatch, page, closed):
-    monkeypatch.setattr(sources, "get", lambda url: page)
-    assert sources.page_says_closed("https://example.com") is closed
+    monkeypatch.setattr(sources, "get", lambda url: page + '<script>{"msg": "This job has expired"}</script>')
+    item = job()
+    assert sources.read_page(item) is False and item["closed"] is closed
 
 
 def test_stops_asking_a_site_that_says_too_many_requests(monkeypatch):
@@ -324,5 +324,83 @@ def test_refused_details_still_send_a_preliminary_alert(monkeypatch, tmp_path):
     sent = []
     run(monkeypatch, tmp_path, [], lambda hook, text: None)
     monkeypatch.setattr(sources, "add_details", refuse)
-    matches = ja.find_matches([job()], CONFIG, {}, NOW)
+    seen, tries = {}, []
+    for _ in range(3):  # an ordinary match waits two runs, then goes out unchecked
+        matches = ja.find_matches([job(where=["Columbus, OH"])], CONFIG, seen, NOW)
+        tries.append(len(matches))
+    assert tries == [0, 0, 1]
+    assert len(ja.find_matches([job()], CONFIG, {}, NOW)) == 1  # a strong Detroit match doesn't wait
     assert len(matches) == 1 and "Not confirmed open" in ja.format_job(matches[0])
+
+
+# --- version 4: more titles, less noise, channels, reading ordinary pages
+
+@pytest.mark.parametrize("title", ["Analytics Engineer 1", "Database Engineer", "Forward Deployed Engineer New Grad", "Technical Consultant",
+    "Associate Sales Engineer", "Infrastructure Engineer I", "Consultant, Technology", "IT Programmer Analyst", "Digital Technology Development Program",
+    "Implementation Consultant", "Application Support Analyst", "Database Administrator", "Software Engineer Trainee", "ETL Developer"])
+def test_wider_titles(title):
+    assert score(title)
+
+
+@pytest.mark.parametrize("title", ["CMM Programmer", "CNC Programmer", "Associate Email Developer", "Controls Engineer", "PLC Programmer"])
+def test_noise_is_gone(title):
+    assert score(title) is None
+
+
+def test_factory_automation_is_dropped_after_reading():
+    filler = "<p>Work with our plant team to keep production running every day of the week.</p>" * 5
+    assert score("Automation Engineer", text=filler + "<p>Program Allen-Bradley PLCs and HMIs</p>") is None
+    assert score("Automation Engineer", text=filler + "<p>Write Python scripts to automate workflows</p>")
+    assert score("Industrial Automation Engineer")["score"] < score("Automation Engineer")["score"]
+
+
+FILL = "Build and test software applications in Python and SQL with our team every day.\n" * 4
+
+
+@pytest.mark.parametrize("line, begins", [
+    ("Graduating between December 2026 and June 2027", "2027"), ("Available to start in June 2027", "2027"),
+    ("Start date: January 2027", "Starts before"), ("Applications accepted through January 15, 2027 for this program", None),
+    ("We plan to double revenue in 2027", None), ("Must be available to start immediately", "Wants someone now")])
+def test_timing(line, begins):
+    said = scoring.timing(FILL + line, "Software Engineer", 2027)
+    assert said is None if begins is None else said.startswith(begins)
+
+
+def test_channels(monkeypatch):
+    def where(*args, **kwargs):
+        return scoring.channel(score(*args, **kwargs), CONFIG)
+    assert where("Junior AI Engineer", ["Troy, MI"], postings.MAGNA) == "apply_now"
+    assert where("Software Engineer I", ["Detroit, MI"]) == "apply_now"      # strong even before it's checked
+    assert where("Software Engineer I", ["Columbus, OH"]) == "worth_a_look"  # not checked
+    assert where("2027 Technology Development Program", ["Buffalo, NY"]) == "new_grad"
+    assert where("Software Engineer", ["Detroit, MI"], postings.MAGNA + "<p>Must start immediately</p>") == "worth_a_look"
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "main")
+    monkeypatch.setenv("DISCORD_WEBHOOK_APPLY_NOW", "now")
+    monkeypatch.setenv("DISCORD_WEBHOOK_NEW_GRAD", "")  # GitHub gives an empty value for a missing secret
+    assert [ja.webhook_for(name) for name in ja.CHANNELS] == ["now", "main", "main"]
+
+
+def page(**extra):
+    data = {"@context": "https://schema.org", "@type": "JobPosting", "title": "Software Engineer 1",
+            "description": postings.MAGNA.replace("<", "&lt;"), "validThrough": "2099-01-01",
+            "baseSalary": {"@type": "MonetaryAmount", "value": {"minValue": 70000, "maxValue": "85000", "unitText": "YEAR"}}, **extra}
+    return f'<html><script type="application/ld+json">{json.dumps(data)}</script><h1>Job</h1></html>'
+
+
+def test_reads_the_job_data_inside_ordinary_pages(monkeypatch):
+    monkeypatch.setattr(sources, "get", lambda url: page())
+    item = job()
+    assert sources.add_details(item) and not item["closed"]
+    result = scoring.evaluate(item, CONFIG)
+    assert not result["preliminary"] and result["salary"] == "$70,000–$85,000" and "Python" in result["matches"]
+
+
+def test_expired_and_broken_page_data(monkeypatch):
+    monkeypatch.setattr(sources, "get", lambda url: page(validThrough="2020-01-01"))
+    item = job()
+    sources.add_details(item)
+    assert item["closed"]
+    monkeypatch.setattr(sources, "get", lambda url: '<script type="application/ld+json">{oops</script>' + "[1]")
+    assert sources.add_details(job()) is False
+    monkeypatch.setattr(sources, "get", lambda url: page(baseSalary="70k", description=None, validThrough=None))
+    assert sources.add_details(job()) is False

@@ -18,7 +18,7 @@ first, but strong jobs elsewhere still come through.
 ## Commands
 
     python job_alerts.py --check-sources   # is every site working?
-    python job_alerts.py --dry-run         # what would be sent
+    python job_alerts.py --dry-run         # what would be sent, grouped by channel
     pip install pytest && pytest
 
 ## The score
@@ -28,6 +28,20 @@ four times as much as preferred ones. With no description to read, the score is 
 of 65 and marked preliminary: only the title and location were judged.
 
 It is a sorting aid, not a verdict. It reads text with rules, so check the posting.
+
+## Channels
+
+| Channel | What goes there | GitHub secret |
+|---|---|---|
+| apply-now | Strong match, 0-1 years, nothing ruling me out | `DISCORD_WEBHOOK_APPLY_NOW` |
+| new-grad-2027 | The posting itself mentions 2027 grads or a 2027 start | `DISCORD_WEBHOOK_NEW_GRAD` |
+| job-alerts | Everything else worth a look | `DISCORD_WEBHOOK_URL` |
+
+Each job goes to one channel, and apply-now wins. A channel without a secret falls
+back to job-alerts. Cutoffs are `apply_now_percent` in `config.json`.
+
+If a site doesn't answer, the job waits for up to `retries_before_sending` later
+runs before it is sent unchecked. Strong Michigan matches never wait.
 
 ## Is the job real?
 

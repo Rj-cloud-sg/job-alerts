@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: "43 * * * *"   # every hour at :43
   workflow_dispatch:        # adds a "Run workflow" button
+    inputs:
+      test_channels:
+        description: Only send a test message to each Discord channel
+        type: boolean
+        default: false
 permissions:
   contents: write           # lets the job save seen.json
 concurrency: job-alerts
@@ -16,9 +21,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python job_alerts.py
+      - run: python job_alerts.py ${{ inputs.test_channels && '--test-channels' || '' }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_APPLY_NOW: ${{ secrets.DISCORD_WEBHOOK_APPLY_NOW }}
+          DISCORD_WEBHOOK_NEW_GRAD: ${{ secrets.DISCORD_WEBHOOK_NEW_GRAD }}
       - name: Remember what was sent
         if: always()
         run: |

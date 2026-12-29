@@ -67,7 +67,8 @@ def timestamp(text: str | None) -> float | None:
 
 def html_to_text(markup: str | None) -> str:
     """Keep one line per bullet or paragraph, so sections can be told apart."""
-    text = html.unescape(markup or "")
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", markup or "")
+    text = html.unescape(text)
     text = re.sub(r"(?i)<(br|/p|/li|/h\d|/div|li|h\d|ul|ol)\b[^>]*>", "\n", text)
     text = html.unescape(re.sub(r"<[^>]+>", "", text)).replace("\xa0", " ").replace("\u200b", "")
     lines = (re.sub(r"\s+", " ", line).strip() for line in text.split("\n"))
@@ -293,8 +294,43 @@ def add_details(job: dict) -> bool:
             html_to_text(info.get(name)) for name in
             ("ExternalDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr"))
     else:
-        return False
+        return read_page(job)
     return True
+
+
+def read_page(job: dict) -> bool:
+    """Read an ordinary career page. Many hide a tidy copy of the job in it for search engines
+    (schema.org "JobPosting"), with the full description. False if this page has none."""
+    page = get(job["url"])
+    info = find_posting(page, job["title"])
+    if not info:
+        job["closed"] = bool(CLOSED.search(html_to_text(page)))
+        return False
+    ends = timestamp(info.get("validThrough")) if isinstance(info.get("validThrough"), str) else None
+    job["closed"] = bool(ends and ends < time.time() - 86400) or bool(CLOSED.search(html_to_text(page)))
+    job["description"] = "\n".join(html_to_text(info[name]) for name in ("description", "responsibilities", "qualifications")
+                                   if isinstance(info.get(name), str)) or None
+    pay = info.get("baseSalary")
+    pay = pay.get("value") if isinstance(pay, dict) else None
+    if isinstance(pay, dict) and pay.get("minValue") and pay.get("maxValue") and pay.get("unitText") in ("YEAR", "HOUR"):
+        low, high = (f"${float(str(pay[key]).replace(',', '')):,.2f}".removesuffix(".00") for key in ("minValue", "maxValue"))
+        job["salary"] = f"{low}–{high}" + ("/hr" if pay["unitText"] == "HOUR" else "")
+    return len(job["description"] or "") >= 200
+
+
+def find_posting(page: str, title: str) -> dict | None:
+    """The JobPosting data in a page, if it is for this job (some pages also list other jobs)."""
+    found = []
+    for block in re.findall(r"<script[^>]*application/ld\+json[^>]*>(.*?)</script>", page, re.S | re.I):
+        try:
+            data = json.loads(block.strip(), strict=False)
+        except ValueError:
+            continue
+        items = data if isinstance(data, list) else data.get("@graph", [data]) if isinstance(data, dict) else []
+        found += [item for item in items if isinstance(item, dict) and "JobPosting" in str(item.get("@type"))]
+    if len(found) == 1:
+        return found[0]
+    return next((item for item in found if str(item.get("title", "")).strip().lower() == title.strip().lower()), None)
 
 
 def follow_short_link(url: str) -> str:
@@ -318,13 +354,3 @@ NOT_EMPLOYERS = re.compile(r"(indeed|ziprecruiter|glassdoor|linkedin|monster|joo
 def is_third_party(url: str) -> bool:
     """Reposts on job boards can be stale or fake, so only employer links are sent."""
     return bool(NOT_EMPLOYERS.search(urllib.parse.urlsplit(url).netloc))
-
-
-def page_says_closed(url: str) -> bool:
-    """For sites without readable job data: does the page load, and does it say the job is gone?"""
-    try:
-        return bool(CLOSED.search(html_to_text(get(url))))
-    except urllib.error.HTTPError as error:
-        return error.code in (404, 410)
-    except (OSError, AskedToStop):
-        return False

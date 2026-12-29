@@ -20,6 +20,8 @@
   ],
   "max_alerts_per_run": 15,
   "max_details_per_run": 80,
+  "retries_before_sending": 2,
+  "apply_now_percent": {"checked": 72, "preliminary": 85},
   "tiers": {
     "Detroit area":           {"points": 25, "min_percent": 60, "max_age_days": 90},
     "Michigan":               {"points": 21, "min_percent": 60, "max_age_days": 90},
@@ -31,5 +33,5 @@
   "my_skills": ["Python", "SQL", "JavaScript", "Java", "HTML/CSS", "REST APIs", "FastAPI", "SQLAlchemy",
                 "Auth (JWT/OAuth)", "React", "Automated testing", "Git", "Docker", "Linux",
                 "Workflow automation", "Data structures", "OOP", "Machine learning basics"],
-  "exclude_title": "jr\\.? developer program|senior|\\bsr\\b|staff|principal|\\blead\\b|manager|director|architect|supervisor|\\bfellow\\b|\\bexpert\\b|^(?!.*\\b(i|1)\\b).*\\b(ii|iii|iv|v|2|3|4|5)\\b|master'?s|ph\\.?d|postdoc|\\bintern(ship)?s?\\b|co-?op|embedded|firmware|fpga|asic|verification|\\brf\\b|technician|mechanical|electrical|chemical|civil|manufacturing|\\bc\\+\\+"
+  "exclude_title": "\\b(cmm|cnc|plc)\\b|email developer|controls engineer|robot programmer|jr\\.? developer program|senior|\\bsr\\b|staff|principal|\\blead\\b|manager|director|architect|supervisor|\\bfellow\\b|\\bexpert\\b|^(?!.*\\b(i|1)\\b).*\\b(ii|iii|iv|v|2|3|4|5)\\b|master'?s|ph\\.?d|postdoc|\\bintern(ship)?s?\\b|co-?op|embedded|firmware|fpga|asic|verification|\\brf\\b|technician|mechanical|electrical|chemical|civil|manufacturing|\\bc\\+\\+"
 }
